@@ -12,8 +12,12 @@ LIG = "".join(LIGATURES)
 BULLETS = "•●▪■►◼▶◆·"
 WORDLIST = os.path.join(os.path.dirname(__file__), "data", "words.txt.gz")
 
+BREAK = chr(0xE00A)     # a line of verse ends here
 UNKNOWN = 0xF0000       # added to the glyph number of characters the PDF does not explain
 UNKNOWNS = f"{chr(UNKNOWN)}-{chr(UNKNOWN + 0xFFEF)}"
+
+SMALL = set("a an and any are as at be but by can did do for get go had has he her him his how i if in is it its let may me my no "
+            "nor not now of on one or our out over own put saw say see set she side so ten the to too two up us was way we who why yet you".split())
 
 _dictionary = None
 
@@ -80,11 +84,13 @@ class Fixer:
 
     def __init__(self, lines=()):
         self.vocab = collections.Counter()
+        self.gapped = 0         # "Th e", "aft er": a gap after joined letters
         self.broken = 0         # signs that this book has damaged ligatures
         for text in lines:
             # The last word may be a hyphenated half, and halves around a
             # broken ligature are not words either.
             self.broken += len(re.findall(rf"\bT (?:e|is|at|ey|en|ere)\b|[{LIG}] [a-z]", text))
+            self.gapped += len(re.findall(r"\bTh [a-z]|\b[Aa]ft er\b|\b[Ff]i ft ", text))
             words = re.findall(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*-?", text)
             for w in words:
                 if not w.endswith("-") and not any(c in LIG for c in w):
@@ -115,6 +121,18 @@ class Fixer:
                     break
                 text = new
             text = self._plain(text)
+
+        # "Th" is never a word: "Th ey" -> "They".
+        text = re.sub(r"\bTh ([a-z]+)", lambda m: "Th" + m.group(1) if is_word("Th" + m.group(1)) else m.group(0), text)
+        if self.gapped >= 3:
+            # "off er", "soft ware" -> "offer", "software", but "off to" stays.
+            def close(m):
+                left, right = m.group(1), m.group(2)
+                loose = not is_word(left) or len(right) <= 4 and right not in SMALL
+                return left + right if loose and is_word(left + right) else m.group(0)
+            text = re.sub(r"\b([Ff]i) (ft) ?([a-z]+)\b", lambda m: "".join(m.groups()) if is_word("".join(m.groups())) else m.group(0), text)
+            text = re.sub(r"\b([^\W\d_]*f[filt]) ([a-z]+)\b", close, text)
+            text = re.sub(r"(?<=f[filt]) (?=['’]s\b|-[a-z])", "", text)
 
         if self.broken < 3:
             return text

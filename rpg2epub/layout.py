@@ -11,6 +11,7 @@ Items are dicts with a "kind":
   img    image index, big
 """
 import collections
+import copy
 import re
 import statistics
 
@@ -18,7 +19,7 @@ import pymupdf
 
 from . import handout, kinds, textfix
 from .extract import inside
-from .textfix import BULLETS, append_line, finish_runs, runs_text
+from .textfix import BREAK, BULLETS, append_line, finish_runs, runs_text
 
 # ---------------------------------------------------------------- columns
 
@@ -56,7 +57,8 @@ def find_gutter(frags, least=150):
             if len(left) >= 3 and len(right) >= 3:
                 # Prefer clean, central gaps with real text either side.
                 side = min(sum(f.x1 - f.x0 for f in left), sum(f.x1 - f.x0 for f in right))
-                cell = min(statistics.mean(f.x1 - f.x0 for f in left), statistics.mean(f.x1 - f.x0 for f in right))
+                # Typical width, counted by ink: one stat block does not make a column a table.
+                cell = min(sum((f.x1 - f.x0) ** 2 for f in part) / max(1, sum(f.x1 - f.x0 for f in part)) for part in (left, right))
                 if cell < 0.12 * width:
                     x += 2
                     continue        # that is a table, not two columns
@@ -67,24 +69,45 @@ def find_gutter(frags, least=150):
     return best[1] if best else None
 
 
+def prose_columns(rows):
+    """Three columns of running text side by side: long pieces, many of which begin mid-sentence."""
+    frags = [f for r in rows for f in r]
+    return (statistics.mean(len(f.text) for f in frags) > 26
+            and sum(f.text[:1].islower() for f in frags) > 0.35 * len(frags))
+
+
 def wide_table_rows(frags):
     """Rows of a table spanning the page, which must not be cut in columns."""
     if not frags:
         return []
     x0, x1 = min(f.x0 for f in frags), max(f.x1 for f in frags)
     width = x1 - x0
-    runs, cur = [], []
-    for r in rows_of(frags):
-        ok = (len(r) >= 3 and all(f.x1 - f.x0 < 0.3 * width for f in r)
-              and r[-1].x1 - r[0].x0 > 0.55 * width)
-        if ok:
-            cur.append(r)
-        else:
-            if len(cur) >= 3:
-                runs.append(cur)
-            cur = []
-    if len(cur) >= 3:
-        runs.append(cur)
+    def ok(r):
+        return (len(r) >= 3 and all(f.x1 - f.x0 < 0.3 * width for f in r)
+                and r[-1].x1 - r[0].x0 > 0.55 * width)
+
+    def second_line(r, cur):
+        """The second and later lines of cells: they begin where the columns do."""
+        return r and cur and r[0].y0 - cur[-1][0].y1 < 0.8 * r[0].size and all(
+            f.x1 - f.x0 < 0.3 * width and any(abs(f.x0 - g.x0) < 4 for c in cur[-8:] if len(c) >= 3 for g in c)
+            for f in r) and (len(r) > 1 or r[0].x0 > x0 + 15 or r[0].x1 - x0 < 0.2 * width)
+
+    rows, runs, i = rows_of(frags), [], 0
+    while i < len(rows):
+        j = i
+        while j < len(rows) and ok(rows[j]):
+            j += 1
+        strict, k = j, i
+        if j > i:
+            while k < len(rows) and (ok(rows[k]) or second_line(rows[k], rows[i:k])):
+                k += 1
+            # A wide first column is a column of prose standing beside a table.
+            first = [f.x1 - f.x0 for r in rows[i:k] for f in r[:1] if f.x0 < x0 + 15]
+            if first and statistics.mean(first) < 0.2 * width and sum(map(ok, rows[i:k])) >= 3:
+                j = k
+        if j - i >= 3 and (j > strict or strict - i >= 3) and not prose_columns(rows[i:j]):
+            runs.append(rows[i:j])
+        i = max(j, i + 1)
     return runs
 
 
@@ -141,7 +164,7 @@ def split_words(row):
     cells = []
     for f in row:
         for w in f.words:
-            if cells and w[2].startswith("("):          # '21 (+5)' is one value
+            if cells and (w[2].startswith("(") or cells[-1][2][0][0].endswith(",")):   # '21 (+5)', 'A1, I2': one value
                 x0, _, runs = cells[-1]
                 cells[-1] = (x0, w[1], [(runs[0][0] + " " + w[2], f.bold, False)])
             else:
@@ -153,7 +176,93 @@ def cells_of(row):
     return [(f.x0, f.x1, f.runs) for f in row]
 
 
-def build_table(rows, fixer):
+def column_starts(frags, least):
+    """Left edges shared by many pieces of text."""
+    out = []
+    for x in sorted(f.x0 for f in frags):
+        if out and x - out[-1][0] < 4:
+            out[-1].append(x)
+        else:
+            out.append([x])
+    return [statistics.median(c) for c in out if len(c) >= least]
+
+
+def cut_frag(f, k):
+    """Two frags from one: words before and from the k-th."""
+    marks = [m.start() for m in re.finditer(r"\S+", f.text)]
+    if len(marks) != len(f.words):
+        return None
+    at, left, right, n = marks[k], [], [], 0
+    for t, bold, ital in f.runs:
+        cut = min(max(at - n, 0), len(t))
+        left += [(t[:cut], bold, ital)] if cut else []
+        right += [(t[cut:], bold, ital)] if cut < len(t) else []
+        n += len(t)
+    left[-1] = (left[-1][0].rstrip(),) + left[-1][1:]
+    out = []
+    for runs, words in ((left, f.words[:k]), (right, f.words[k:])):
+        g = copy.copy(f)
+        g.runs, g.words, g.x0, g.x1 = runs, words, words[0][0], words[-1][1]
+        out.append(g)
+    return out
+
+
+def part_cells(frags):
+    """Neighbouring cells with a small gap are read as one line; cut them where columns begin."""
+    rows = [r for r in rows_of(frags) if len(r) >= 3]
+    if len(rows) < 3:
+        return frags
+    starts = column_starts([f for r in rows for f in r], max(3, 0.3 * len(rows)))
+    top, bottom = rows[0][0].y0 - 2, rows[-1][0].y1 + 40
+    out, todo = [], list(reversed(frags))
+    while todo:
+        f = todo.pop()
+        cut = None
+        if len(starts) >= 3 and top <= f.cy <= bottom:
+            for k in range(1, len(f.words)):
+                gap = f.words[k][0] - f.words[k - 1][1]
+                if gap > 0.7 * f.size and any(abs(f.words[k][0] - x) < 3 for x in starts):
+                    cut = cut_frag(f, k)
+                    break
+        if cut:
+            out.append(cut[0])
+            todo.append(cut[1])
+        else:
+            out.append(f)
+    return out
+
+
+def wrapped_rows(cells, tops, rules):
+    """For each printed line of a table: does it continue the row above?"""
+    n, width = len(cells), len(cells[0])
+    full = [sum(map(bool, r)) for r in cells]
+    # Lines ruled between rows settle it, if there is one between every two rows.
+    if rules:
+        groups = [0]
+        for a, b in zip(tops, tops[1:]):
+            groups.append(groups[-1] + any(a + 2 < y < b + 3 for y in rules))
+        many = collections.Counter(groups)
+        whole = collections.Counter(g for g, k in zip(groups, full) if k == width)
+        if len(many) >= 3 and max(many.values()) <= 9 and max(whole.values(), default=0) <= 1:
+            return [k > 0 and groups[k] == groups[k - 1] for k in range(n)]
+    text = [[runs_text(c).strip() for c in r] for r in cells]
+    gaps = [0] + [b - a for a, b in zip(tops, tops[1:])]
+    open_rows = [k for k in range(1, n) if not text[k][0]]
+    looks = [bool(re.match(r"[^\W\d_]", t) and t[0].islower() or text[k - 1][j].endswith("-"))
+             for k in open_rows for j, t in enumerate(text[k]) if t]
+    if len(open_rows) < 2 or sum(looks) < 0.5 * len(looks):
+        return None                         # an empty first cell may mean "as above"
+    inner = statistics.median(gaps[k] for k in open_rows)
+    first = [gaps[k] for k in range(1, n) if text[k][0]]
+    spaced = bool(first) and statistics.median(first) > 1.35 * inner
+    out = [False]
+    for k in range(1, n):
+        tight = gaps[k] < 1.25 * inner
+        out.append(tight and (not text[k][0] or spaced or text[k - 1][0].endswith("-")))
+    return out
+
+
+def build_table(rows, fixer, tops=None, rules=()):
     """rows: lists of (x0, x1, runs). Align cells to shared columns."""
     # The fullest rows define the columns; wide headings must not fuse them.
     most = max(len(r) for r in rows)
@@ -164,15 +273,23 @@ def build_table(rows, fixer):
                 low = spans[k - 1][1] if k else -1e9
                 high = spans[k + 1][0] if k + 1 < most else 1e9
                 spans[k] = [max(low, min(spans[k][0], c[0])), min(high, max(spans[k][1], c[1]))]
-    out = []
+    grid = []
     for r in rows:
         cells = [[] for _ in spans]
         for x0, x1, runs in r:
             best = max(range(len(spans)), key=lambda k: min(x1, spans[k][1]) - max(x0, spans[k][0]))
             cells[best] = append_line(cells[best], runs, fixer)
-        # A row with an empty first cell and few cells continues the one above.
-        if (out and not cells[0] and sum(map(bool, cells)) < len(cells) / 2 + 0.5 and len(r) < len(spans)
-                and all(out[-1][k] for k, c in enumerate(cells) if c)):
+        grid.append(cells)
+    joins = wrapped_rows(grid, tops, rules) if tops and most >= 2 else None
+    out = []
+    for n, (r, cells) in enumerate(zip(rows, grid)):
+        if joins is not None:
+            more = joins[n]
+        else:
+            # A row with an empty first cell and few cells continues the one above.
+            more = (out and not cells[0] and sum(map(bool, cells)) < len(cells) / 2 + 0.5 and len(r) < len(spans)
+                    and all(out[-1][k] for k, c in enumerate(cells) if c))
+        if more and out:
             for k, c in enumerate(cells):
                 if c:
                     out[-1][k] = append_line(out[-1][k], c, fixer)
@@ -186,6 +303,9 @@ def tabular(frags):
     rows = rows_of(frags)
     grid = [r for r in rows if len(r) >= 2 and max(len(f.text) for f in r) < 45]
     wide = [r for r in rows if len(r) >= 4 and max(len(f.text) for f in r) < 30]
+    side_by_side = [r for r in rows if len(r) >= 2]
+    if side_by_side and prose_columns(side_by_side):
+        return False
     return len(grid) >= 3 and len(grid) >= 0.3 * len(rows) or len(wide) >= 2
 
 
@@ -230,6 +350,15 @@ def title_plate(rect, words, body_size, is_body):
     return bool(titles) and sum(f.size for f in titles) >= 0.1 * rect.height
 
 
+def is_verse(lines, width):
+    """Lines of a poem: each begins with a capital and stops before the edge."""
+    if len(lines) < 4 or max(f.x1 for f in lines) - min(f.x0 for f in lines) > 0.97 * width and len(lines) < 5:
+        return False
+    capital = [bool(re.match(r"[\W_]*[^\W\d_]", f.text)) and re.search(r"[^\W\d_]", f.text).group().isupper() for f in lines]
+    ends = sum(f.text.rstrip().endswith("-") for f in lines)
+    return sum(capital) >= 0.9 * len(lines) and not ends and statistics.mean(len(f.text) for f in lines) > 12
+
+
 def labels_only(frags):
     """Scattered place names: a map, not a box of text."""
     if len(frags) < 8 or tabular(frags):
@@ -252,6 +381,49 @@ def aligned(block):
     return sum(abs(a - statistics.median(ends)) < 4 for a in ends) >= 0.7 * len(ends)
 
 
+def value_table(frags):
+    """A table whose values are centred beside several lines of text.
+    Returns (lines above it, its rows) or None."""
+    short = [f for f in frags if re.fullmatch(r"[\d+–—-]{1,5}[¥%]?", f.text.strip())]
+    if len(short) < 3:
+        return None
+    middle = statistics.median(f.cx for f in short)
+    values = sorted((f for f in short if abs(f.cx - middle) < 6), key=lambda f: f.cy)
+    left = sorted((f for f in frags if f.x1 < middle - 4 or f.cx < middle - 25), key=lambda f: f.y0)
+    if len(values) < 3 or len(left) + len(values) < len(frags) - 1 or len(left) < 1.4 * len(values):
+        return None
+    if all(any(abs(f.cy - v.cy) < 3 for f in left) for v in values):
+        return None                         # each value has its own line: an ordinary table
+    starts = []
+    for v in values:
+        before = [k for k, f in enumerate(left) if f.cy <= v.cy + 2]
+        if not before or starts and before[-1] <= starts[-1]:
+            return None
+        starts.append(before[-1])
+    head = [f for f in frags if f not in left and f not in values]
+    title = [f for f in left[:starts[0]] if head and abs(f.cy - head[0].cy) < 3]
+    if head and not title:
+        return None
+    rows = [[(0, 10, title[0].runs), (20, 30, head[0].runs)]] if head else []
+    for k, v in zip(range(len(starts)), values):
+        runs = []
+        for f in left[starts[k]:starts[k + 1] if k + 1 < len(starts) else None]:
+            runs += [(BREAK if f.text[:1].isupper() else " ", False, False)] * bool(runs) + f.runs
+        rows.append([(0, 10, runs), (20, 30, v.runs)])
+    return [f for f in left[:starts[0]] if f not in title], rows
+
+
+def wrapped(rows, i, j):
+    """Is line j, a single piece of text, the rest of a cell in the table begun at line i?"""
+    f = rows[j][0]
+    cells = [g for r in rows[max(i, j - 8):j] if len(r) >= 3 for g in r]
+    if not cells or f.y0 - rows[j - 1][0].y1 > 0.8 * f.size:
+        return False
+    left = min(g.x0 for g in cells)
+    return any(abs(f.x0 - g.x0) < 4 for g in cells) and (f.x0 > left + 15 or not any(
+        left + 15 < g.x0 < f.x1 for g in cells))
+
+
 def split_tables(frags, grid=False, stats=frozenset()):
     """Yield ('rows', rows) for tables and ('lines', frags) otherwise."""
     rows = rows_of(frags)
@@ -269,15 +441,17 @@ def split_tables(frags, grid=False, stats=frozenset()):
     while i < len(rows):
         if multi[i] or len(rows[i]) == 2:
             j = i
-            while j < len(rows) and len(rows[j]) >= 2 and (
+            while j < len(rows) and (len(rows[j]) >= 2 or wrapped(rows, i, j)) and (
                     j == i or rows[j][0].y0 - rows[j - 1][0].y1 < 2.2 * rows[j][0].size):
                 j += 1
-            block = rows[i:j]
+            while len(rows[j - 1]) == 1:
+                j -= 1
+            block = [r for r in rows[i:j] if len(r) >= 2]
             if any(len(r) >= 3 for r in block) and j - i >= 2:
                 good = True
             else:
                 prose = sum(r[-1].text[:1].islower() and len(r[0].text) > 12 for r in block)
-                good = j - i >= 3 and aligned(block) and prose < 0.5 * len(block)
+                good = len(block) >= 3 and aligned(block) and prose < 0.5 * len(block)
             if good:
                 for k in range(i, j):
                     table[k] = True
@@ -300,7 +474,8 @@ def split_tables(frags, grid=False, stats=frozenset()):
                 j == i or explode[j] == explode[i] and not (explode[j] and stat_row(rows[j], stats))):
             j += 1
         if table[i]:
-            yield "rows", [split_words(r) if explode[i] else cells_of(r) for r in rows[i:j]]
+            yield "rows", ([split_words(r) if explode[i] else cells_of(r) for r in rows[i:j]],
+                           None if explode[i] else [min(f.y0 for f in r) for r in rows[i:j]])
         else:
             yield "lines", [f for r in rows[i:j] for f in r]
         i = j
@@ -321,6 +496,8 @@ class Layout:
         self.items = []
 
     dated = frozenset()
+    stars = False               # does this column use * for its lists?
+    rules = ()                  # heights of the lines ruled across this page
     local_size = 0              # of the ordinary text on this page
 
     def plain_lines(self):
@@ -465,7 +642,7 @@ class Layout:
             return "p"
         if self.game.is_comment(t):
             return "talk"
-        if t[:1] in BULLETS and len(t) > 1:
+        if t[:1] in BULLETS and len(t) > 1 or self.stars and re.match(r"\* +\S", t):
             return "li"
         if f.style in self.talk_styles:
             return "talk+"
@@ -488,6 +665,8 @@ class Layout:
         """Group the lines of one column into items."""
         if not frags:
             return []
+        self.stars = sum(bool(re.match(r"\* +\S", f.text)) for f in frags) >= 2
+        number = 0                          # of the last entry in a numbered list
         xs = collections.Counter(round(f.x0 / 2) * 2 for f in frags)
         common = [x for x, n in xs.items() if n >= max(2, 0.15 * len(frags))]
         left = min(common) if common else min(f.x0 for f in frags)
@@ -513,8 +692,12 @@ class Layout:
             # Timeline entries run on until the next date or an indented paragraph.
             dated = (cur is not None and cur["kind"] == "li" and kind == "p" and f.style in self.dated and f.style == prev.style
                      and 0 < gap < 1.4 * max(leading, prev.size) and not (cur["n"] > 1 and indent > 5 and prev.x0 - left < 4))
+            entry = re.match(r"(\d{1,3})[.)] +\S", f.text)
+            listed = bool(entry) and kind == "p" and int(entry[1]) in (1, number + 1)
+            number = int(entry[1]) if listed else number
             fresh = not (runs_on or quoted or dated) and (
                 cur is None
+                or listed and cur["kind"] == "p"
                 or kind in ("talk", "li")
                 or (kind == "h") != (cur["kind"] == "h")
                 or kind == "h" and (f.style != prev.style or gap > 1.9 * f.size)
@@ -540,14 +723,17 @@ class Layout:
             if fresh:
                 cur = dict(kind="talk" if kind == "talk+" else kind, runs=list(f.runs), x0=f.x0, size=f.size,
                            style=f.style, indent=indent, marked=kind == "talk", first=not out, n=1,
-                           fenced=self.game.is_fenced(f.text))
+                           fenced=self.game.is_fenced(f.text), lines=[f])
                 out.append(cur)
             else:
+                cur["lines"].append(f)
                 cur["runs"] = append_line(cur["runs"], f.runs, self.fixer)
                 cur["n"] += 1
             cur["full"] = f.x1 > right - 12
             prev = f
         for k, it in enumerate(out):
+            if it["kind"] == "p" and is_verse(it["lines"], right - left):
+                it["runs"] = [r for n, f in enumerate(it["lines"]) for r in ([(BREAK, False, False)] if n else []) + f.runs]
             text = runs_text(it["runs"]).strip()
             if it["kind"] == "h" and (len(text) > 110 or text.count(" ") > 6 and re.search(r"[a-z]\.$", text)):
                 it["kind"] = "p"
@@ -562,7 +748,7 @@ class Layout:
                 it["runs"] = [(re.sub(r"^[—–-]\s*", "", text), False, False)]
             elif it["kind"] == "li":
                 t, b, i = it["runs"][0]
-                it["runs"][0] = (t.lstrip().lstrip(BULLETS).lstrip(), b, i)
+                it["runs"][0] = (t.lstrip().lstrip(BULLETS + "*" * self.stars).lstrip(), b, i)
                 if it["style"] in self.dated:
                     it["runs"] = bold_date(it["runs"])
         return out
@@ -582,9 +768,13 @@ class Layout:
         if self.kind == "novel":
             return self.novel_text(frags)
         out = []
-        for kind, part in split_tables(frags, grid, self.game.stats):
+        centred = value_table(frags) if in_box else None
+        if centred:
+            above, rows = centred
+            return self.paragraphs(above, in_box) + [dict(kind="table", rows=build_table(rows, self.fixer))]
+        for kind, part in split_tables(part_cells(frags), grid, self.game.stats):
             if kind == "rows":
-                out.append(dict(kind="table", rows=build_table(part, self.fixer)))
+                out.append(dict(kind="table", rows=build_table(part[0], self.fixer, part[1], self.rules)))
             else:
                 out.extend(self.paragraphs(part, in_box))
         return out
@@ -664,9 +854,14 @@ class Layout:
             if items and items[0]["kind"] == "h" and self.norm(runs_text(items[0]["runs"])) in self.norm(title):
                 items.pop(0)
             return [dict(kind="h", level=1, runs=[(title, False, False)], style=("", 0), size=20, first=False)] + items
+        parted = part_cells(p.frags)
+        if wide_table_rows(parted):         # otherwise find the columns of the page first
+            p.frags = parted
+        self.rules = p.rules
         self.dated = dated_styles(p.frags)
         self.local_size = self.text_size(p)
-        plates = [im for im in p.images if title_plate(im["rect"], im["words"], self.book.body_size, self.book.is_body)]
+        plates = [im for im in p.images if title_plate(im["rect"], im["words"], self.book.body_size, self.book.is_body)
+                  or im["area"] < 0.045 and any(f.size >= 1.35 * self.book.body_size for f in im["words"])]
         if plates:
             p.images = [im for im in p.images if not any(im is x for x in plates)]
             self.book.note(p, "title artwork left out, title kept as text")
@@ -924,6 +1119,10 @@ class Layout:
                               for t, b, i in it["runs"]]
                 it["runs"] = [(textfix.join_initial(t), b, i) for t, b, i in it["runs"]]
             text = runs_text(it["runs"])
+            twice = it["kind"] == "h" and it["size"] >= 1.6 * self.book.body_size and re.fullmatch(r"(.{4,}) \1", text)
+            if twice:                       # its shadow is printed too far off to be caught earlier
+                text = twice.group(1)
+                it["runs"] = [(text, False, False)]
             if it["kind"] == "h" and (text.islower() or it["style"][0] in self.display and text[:1].islower()):
                 # Small-capital display faces store their text in lowercase.
                 text = re.sub(r"(?<![\w’'])[a-z]", lambda m: m.group(0).upper(), text)

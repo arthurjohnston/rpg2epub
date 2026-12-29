@@ -10,7 +10,7 @@ from rpg2epub.epub import table_html, tidy_nav
 from rpg2epub.games import Facts, Game, pick
 from rpg2epub.games.shadowrun import Shadowrun
 from rpg2epub.extract import close_words
-from rpg2epub.layout import bold_date, build_table, counts_up, dated_styles, split_words, title_plate
+from rpg2epub.layout import bold_date, build_table, counts_up, dated_styles, prose_columns, split_words, title_plate
 from rpg2epub.textfix import Fixer, append_line, clean_char, decode_ligatures, finish_runs, join_initial, runs_text
 
 
@@ -149,6 +149,45 @@ class Games(unittest.TestCase):
 
 
 class Zines(unittest.TestCase):
+    def table(self, lines, step=10, rules=()):
+        """lines: (y, cells); a cell may be None. Columns are 100 apart."""
+        rows = [[(100 * k, 100 * k + 60, [(c, False, False)]) for k, c in enumerate(cells) if c] for _, cells in lines]
+        done = build_table(rows, Fixer([]), [y for y, _ in lines], rules)
+        return [[runs_text(c) for c in r] for r in done]
+
+    def test_gap_after_th_and_ff(self):
+        fix = Fixer(["Th e end", "Th ey ran", "Th is one"])
+        self.assertEqual(fix.ligatures("Th ey off er to take off the lid"), "They offer to take off the lid")
+        self.assertEqual(fix.ligatures("Aft er fi ft een soft ware fl ash off -road staff ’s left over there"),
+                         "After fifteen software flash off-road staff’s left over there")
+
+    def test_columns_of_prose_are_not_a_table(self):
+        def rows(*texts):
+            return [[types.SimpleNamespace(text=t) for t in r] for r in texts]
+        self.assertTrue(prose_columns(rows(("the end of a long line of prose", "which runs beside another one"),
+                                           ("and carries on in the next line", "It never lines up with the first"))))
+        self.assertFalse(prose_columns(rows(("Ares Predator", "9M", "350¥"), ("Colt Manhunter", "9M", "425¥"))))
+
+    def test_wrapped_cells(self):
+        got = self.table([(0, ("25", "swampy with occa-", "the cube like silhu-")), (11, (None, "sional hills", "ette of the port")),
+                          (22, ("26", "a sea of", "egg shaped")), (33, (None, "many hills", "pods"))])
+        self.assertEqual(got, [["25", "swampy with occasional hills", "the cube like silhuette of the port"],
+                               ["26", "a sea of many hills", "egg shaped pods"]])
+
+    def test_first_cell_wraps_too(self):
+        got = self.table([(0, ("In Port", "Non-naval", "Support")), (10, (None, "problems.", "or foment")), (20, (None, None, "revolution.")),
+                          (40, ("Fleet", "Find a", "Major")), (50, ("Action", "squadron.", "battle."))])
+        self.assertEqual(got, [["In Port", "Non-naval problems.", "Support or foment revolution."],
+                               ["Fleet Action", "Find a squadron.", "Major battle."]])
+
+    def test_ruled_lines_separate_rows(self):
+        got = self.table([(0, ("Street", "Good")), (10, ("Samurai", None)), (22, ("Mage", "Bad")), (34, ("Decker", "Fine"))], rules=(20, 32))
+        self.assertEqual(got, [["Street Samurai", "Good"], ["Mage", "Bad"], ["Decker", "Fine"]])
+
+    def test_empty_first_cell_can_mean_as_above(self):
+        lines = [(0, ("Pistol", "Light", "5")), (10, (None, "Heavy", "6")), (20, (None, "Hold-out", "4")), (30, ("Rifle", "Sport", "7"))]
+        self.assertEqual(len(self.table(lines)), 4)
+
     def line(self, text, thin):
         """Letters 5 wide; spaces 3 wide, or nothing where thin."""
         out, x = [], 0

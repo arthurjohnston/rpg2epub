@@ -73,6 +73,7 @@ class Page:
         self.boxes = []                 # rects
         self.images = []                # dicts: rect, xref, area, simple
         self.drawings = 0
+        self.rules = []                 # heights of ruled lines
         self.chars = 0
         self.raw_images = []
         self.numbers = []               # lone numbers dropped from the edges
@@ -105,13 +106,14 @@ def tight(a, b, size):
 def survey(doc):
     """Reads the fonts before the pages: (what unknown characters mean, fonts with stray spaces)."""
     found = collections.defaultdict(set)
-    spaces, stray = collections.Counter(), collections.Counter()
+    spaces, stray, vocab = collections.Counter(), collections.Counter(), set()
     for page in doc:
         for block in raw_page(page)["blocks"]:
             for line in block.get("lines", ()):
                 for span in line["spans"]:
                     font, chars = family(span["font"]), span["chars"]
                     letters = "".join(c["c"] for c in chars)
+                    vocab.update(w for w in letters.split() if w.isalpha())
                     for word in re.findall(rf"[A-Za-z{UNKNOWNS}]+", letters):
                         for code in set(re.findall(f"[{UNKNOWNS}]", word)):
                             if re.search("[A-Za-z]", word):
@@ -121,10 +123,10 @@ def survey(doc):
                             spaces[font] += 1
                             stray[font] += tight(a, b, span["size"])
     # Where many spaces look like this, the letter widths are wrong and the spaces are real.
-    return decode_ligatures(found), {f for f, n in stray.items() if n < 0.15 * spaces[f]}
+    return decode_ligatures(found), {f for f, n in stray.items() if 0 < n < 0.15 * spaces[f]}, vocab
 
 
-def read_frags(page, codes, stray):
+def read_frags(page, codes, stray, vocab=frozenset()):
     seen = collections.defaultdict(list)    # glyphs of earlier lines
     frags = []
     raw = raw_page(page)
@@ -164,7 +166,7 @@ def read_frags(page, codes, stray):
                 seen[(t, gx, gy)].append((x0, y0))
             while chars and chars[-1][0] == " ":
                 chars.pop()
-            chars = close_words(chars, stray)
+            chars = close_words(chars, stray, vocab)
             parts = split_gaps(chars, lead)
             for f in parts:
                 f.block = number
@@ -172,7 +174,7 @@ def read_frags(page, codes, stray):
     return merge_adjacent(frags)
 
 
-def close_words(chars, stray):
+def close_words(chars, stray, vocab=frozenset()):
     """Take out spaces which have no width on the page: "gr eyish" -> "greyish"."""
     spaces = [k for k in range(1, len(chars) - 1) if chars[k][0] == " "]
     thin = [k for k in spaces if chars[k][5] in stray and chars[k - 1][0].isalpha() and chars[k + 1][0].isalpha()
@@ -186,8 +188,8 @@ def close_words(chars, stray):
         right = re.match(r"[^\W\d_]*", text[k + 1:]).group()
         if left.endswith("T") or left.endswith("f") and not right.startswith("f"):
             continue                    # a damaged "Th" or "ft": Fixer.ligatures knows better
-        whole = [w for w in (left, right) if is_word(w)]
-        if not is_word(left + right) and (len(whole) == 2 or any(len(w) > 3 for w in whole)):
+        # Two real words stay apart, unless the book uses the joined one elsewhere.
+        if not is_word(left + right) and left + right not in vocab and any(len(w) > 1 and is_word(w) for w in (left, right)):
             continue
         gone.add(k)
     return [c for k, c in enumerate(chars) if k not in gone]
@@ -266,6 +268,14 @@ def page_rows(frags):
 
 
 def drop_caps(frags, body_size):
+    # The large number of a step: "1 PCs have six abilities ..."
+    for cap in [f for f in frags if re.fullmatch(r"\d", f.text) and f.size > 1.6 * body_size]:
+        near = [f for f in frags if f is not cap and 0 <= f.x0 - cap.x1 + 4 < 20 and abs(f.cy - cap.cy) < 0.8 * cap.size
+                and f.size < 1.3 * body_size and len(f.text) > 20]
+        if len(near) >= 2:
+            first = min(near, key=lambda f: f.y0)
+            first.runs = [(cap.text + ". ", True, False)] + first.runs
+            frags.remove(cap)
     for cap in [f for f in frags if len(f.text) == 1 and f.text.isalpha() and f.size > 2 * body_size]:
         near = [f for f in frags if f is not cap and 0 <= f.x0 - cap.x1 + 4 < 30 and abs(f.y0 - cap.y0) < cap.size]
         if near:
@@ -277,10 +287,10 @@ def drop_caps(frags, body_size):
     return frags
 
 
-def read_page(doc, index, codes, stray):
+def read_page(doc, index, codes, stray, vocab):
     p = doc[index]
     page = Page(index + 1, p.rect)
-    page.frags = read_frags(p, codes, stray)
+    page.frags = read_frags(p, codes, stray, vocab)
     page.chars = sum(len(f.text) for f in page.frags)
     area = page.w * page.h
     bounds = p.rect
@@ -298,6 +308,8 @@ def read_page(doc, index, codes, stray):
     fills = []
     drawings = p.get_cdrawings()
     page.drawings = len(drawings)
+    lines = [pymupdf.Rect(d["rect"]) for d in drawings]
+    page.rules = sorted({round(r.y0) for r in lines if r.height < 2 and r.width > 25})
     for d in drawings:
         fill = d.get("fill")
         if not fill or min(fill) > 0.985:
@@ -351,10 +363,10 @@ class Book:
     def __init__(self, doc):
         self.doc = doc
         self.log = []
-        codes, stray = survey(doc)
+        codes, stray, vocab = survey(doc)
         if codes:
             self.log.append("letters decoded: " + ", ".join(sorted({f"{v} in {font}" for (font, _), v in codes.items()})))
-        self.pages = [read_page(doc, i, codes, stray) for i in range(len(doc))]
+        self.pages = [read_page(doc, i, codes, stray, vocab) for i in range(len(doc))]
         self.landscape = sum(p.w > 1.25 * p.h for p in self.pages) > 0.5 * len(self.pages)
         self.find_body_style()
         self.remove_furniture()

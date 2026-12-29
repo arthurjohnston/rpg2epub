@@ -8,7 +8,7 @@ import zipfile
 import pymupdf
 from PIL import Image, ImageStat
 
-from .textfix import runs_text
+from .textfix import BREAK, runs_text
 
 # Kindle Paperwhite 12th generation; smaller screens scale down.
 SCREEN = (1264, 1680)
@@ -47,7 +47,7 @@ th { background-color: #ddd; }
 
 
 def esc(t):
-    return html.escape(t, quote=False)
+    return html.escape(t, quote=False).replace(BREAK, "<br/>")
 
 
 def markup(runs):
