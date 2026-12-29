@@ -1,0 +1,51 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Make a sample PDF, with a space in its name
+        run: |
+          python -m pip install --quiet PyMuPDF==1.26.7
+          python tests/make_sample.py "My Sample.pdf"
+      - name: First run of the converter sets itself up (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: convert.bat "%CD%\My Sample.pdf" < NUL
+      - name: First run of the converter sets itself up (Mac, Linux)
+        if: runner.os != 'Windows'
+        run: bash convert.sh "$PWD/My Sample.pdf"
+      - name: Still works after the folder is moved (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          mkdir "..\moved here"
+          xcopy /E /I /Q /H . "..\moved here\rpg2epub" >nul
+          rmdir /S /Q .venv
+          call "..\moved here\rpg2epub\convert.bat" "%CD%\My Sample.pdf" < NUL || exit /b 1
+          call convert.bat "%CD%\My Sample.pdf" < NUL
+      - name: Still works after the folder is moved (Mac, Linux)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir "../moved here" && cp -R . "../moved here/rpg2epub" && rm -rf .venv
+          bash "../moved here/rpg2epub/convert.sh" "$PWD/My Sample.pdf"
+          bash convert.sh "$PWD/My Sample.pdf"
+      - name: Check the EPUB
+        run: python tests/make_sample.py --check "epubs/My Sample.epub"
+      - name: Tests (Windows)
+        if: runner.os == 'Windows'
+        run: .venv\Scripts\python -m unittest discover tests
+      - name: Tests (Mac, Linux)
+        if: runner.os != 'Windows'
+        run: .venv/bin/python -m unittest discover tests

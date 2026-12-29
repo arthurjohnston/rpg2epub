@@ -428,8 +428,12 @@ class Book:
         shift, hits = shifts.most_common(1)[0] if shifts else (0, 0)
         if hits < max(4, 0.3 * n):
             shift = None
+        # A large "Chapter 3" that is printed once is a heading, though it looks like the others.
+        exact = collections.Counter(t for p in self.pages for t in {f.text.strip().lower() for f in p.frags})
         for p in self.pages:
             doomed, footers = set(), set()
+            titles = {id(f) for f in p.frags if f.size >= 1.4 * self.body_size and exact[f.text.strip().lower()] <= 2
+                      and re.fullmatch(r"(?i)(chapter|part|act|scene|book|section|appendix)\s+(\d{1,2}|[ivx]+|[a-z])", f.text.strip())}
             rows = page_rows(p.frags)
             for row in rows:
                 line = "  ".join(f.text for f in row)
@@ -465,7 +469,7 @@ class Book:
                 gone = sum(id(f) in doomed for f in row)
                 if len(row) >= 3 and gone < len(row):
                     doomed -= {id(f) for f in row}
-            doomed |= footers
+            doomed = (doomed | footers) - titles
             p.numbers = [f for f in p.frags if id(f) in doomed and re.fullmatch(r"\d{1,2}", f.text.strip())
                          and (shift is None or f.text.strip() != str(p.number + shift))]
             p.frags = [f for f in p.frags if id(f) not in doomed]

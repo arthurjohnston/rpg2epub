@@ -50,7 +50,7 @@ def convert(job):
         info = write_epub(target, items, Images(doc, color), title, author, game.label)
         tally = collections.Counter(it["kind"] for it in items)
         with open(os.path.join(out, name + ".report.txt"), "w", encoding="utf-8") as fh:
-            fh.write(f"{path}\npages {len(doc)}, links {info['links']}, images {info['images']}\n")
+            fh.write(f"{os.path.basename(path)}\npages {len(doc)}, links {info['links']}, images {info['images']}\n")
             fh.write(f"type: {chosen}" + (" (chosen by you)" if kind else "") + " - measured "
                      + ", ".join(f"{k} {v}" for k, v in sizes.items()) + "\n")
             fh.write(f"game: {game.label or game.name}" + (f" ({'; '.join(game.evidence)})" if game.evidence else "") + "\n")

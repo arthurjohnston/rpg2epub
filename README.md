@@ -1,42 +1,87 @@
 # rpg2epub
 
-Turns roleplaying books and zines from PDF into EPUB files that read well on a Kindle or other e-reader.
+Turns roleplaying books and zines from PDF into e-books that read well on a Kindle or other e-reader.
 
 It puts two-column pages in reading order, moves sidebars out of the middle of sentences, rebuilds tables
-and stat blocks, gives large art its own page, and makes chapters and sections into links. It runs entirely
-on your computer.
+and stat blocks, gives large art its own page, and makes chapters and sections into links. It runs on your
+own computer: your books are not uploaded anywhere, and your PDFs are never changed.
 
-**It can't convert scanned books yet.** Those are pictures of pages, and are skipped with a message.
+**It can't convert scanned books yet.** Those are photos of pages, and are skipped with a message.
 
-## 1. Install (once)
+## 1. Get it (once)
 
-You need [Python](https://www.python.org/downloads/) 3.11 or newer. Everything else is installed for you.
+1. Install **Python** from [python.org/downloads](https://www.python.org/downloads/): download it, open it,
+   and accept the suggested choices. Any version from 3.11 on works.
+2. **[Download rpg2epub](https://github.com/arthurjohnston/rpg2epub/archive/refs/heads/main.zip)** (a ZIP file).
+3. Unpack it. On Windows, right-click the ZIP and choose **Extract All**. On a Mac, double-click it. You get
+   a folder called `rpg2epub-main`. Put it somewhere it can stay, such as Documents.
 
-Open a terminal in this folder (the one with `README.md` in it) and run:
+## 2. Convert your books
 
-**Linux or Mac**
+The first time takes a minute or two longer, because it downloads the parts it needs.
+
+### Windows
+
+Open the `rpg2epub-main` folder and **drag a PDF onto `convert.bat`**. You can also drag several PDFs, or a
+whole folder of them. (Windows may show the name as just `convert`.)
+
+If Windows says it "protected your PC", click **More info**, then **Run anyway**. It says this about most
+small programs from the internet.
+
+### Mac and Linux
+
+1. Open the **Terminal** app. (On a Mac: press Command and Space, type `terminal`, press Return.)
+2. Type `bash` and a space. Don't press Return yet.
+3. Drag the file `convert.sh` from the `rpg2epub-main` folder into the Terminal window.
+4. Type a space if there isn't one, then drag in your PDF, or a folder of PDFs.
+5. Press Return.
+
+### Where are my books?
+
+In a folder called `epubs`, inside `rpg2epub-main`. A long book takes up to a minute. Converting a book again
+replaces the earlier result.
+
+## 3. Read them
+
+**Kindle:** go to [amazon.com/sendtokindle](https://www.amazon.com/sendtokindle), sign in, and drop in the
+files that end in `.epub`. They show up in the Kindle's library once it is on Wi-Fi. This uploads the books
+to your Amazon account. To avoid that, use a USB cable and the free program
+[Calibre](https://calibre-ebook.com/) ("Send to device"). Copying an EPUB onto a Kindle by hand does not work.
+
+**Other e-readers:** most open EPUB files directly.
+
+**On a computer:** open the file in Calibre, or in Apple Books on a Mac.
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `Python 3.11 or newer is needed` | install Python (step 1), then try again |
+| `Setup failed` | check your internet connection, then try again |
+| `scanned pages, needs OCR` | the PDF is photos of pages; not supported yet |
+| `not a readable PDF` | usually an unfinished download; download it again |
+| `needs a password` | save a copy without the password first |
+
+**Found a badly converted page?** [Report it here](https://github.com/arthurjohnston/rpg2epub/issues) (you
+need a free GitHub account). Give the book's title, the page and what looks wrong, and paste in the book's
+`.report.txt` file, which is next to the EPUB. Please **don't attach the PDF or EPUB**: they are copyrighted.
+
+## License
+
+rpg2epub is free software under the [GNU AGPL, version 3](LICENSE), as is PyMuPDF, which it uses to read
+PDFs. The English word list has [its own license](rpg2epub/data/WORDS-LICENSE.txt). The license covers the
+program, not the books you convert: those stay under their publishers' terms.
+
+---
+
+# For people who like the command line
 
     python3 -m venv .venv
     .venv/bin/pip install -e .
+    .venv/bin/rpg2epub "My Book.pdf" "/path/to/a folder"
 
-**Windows**
-
-    py -m venv .venv
-    .venv\Scripts\pip install -e .
-
-If Linux says `ensurepip is not available`, run `sudo apt install python3-venv` and try again.
-
-## 2. Convert
-
-Give it a PDF, or a folder to convert every PDF inside it:
-
-    .venv/bin/rpg2epub "My Book.pdf"
-    .venv/bin/rpg2epub "/path/to/my rpg pdfs"
-
-On Windows, type `.venv\Scripts\rpg2epub` instead of `.venv/bin/rpg2epub`.
-
-Keep the quotes if the name has spaces. The results go in a folder called `epubs`. Running it again
-**replaces** books of the same name there. Your PDFs are never changed.
+On Windows: `py -m venv .venv`, then `.venv\Scripts\pip` and `.venv\Scripts\rpg2epub`. The same options work
+after `convert.sh`.
 
 | Option | What it does |
 |---|---|
@@ -46,41 +91,11 @@ Keep the quotes if the name has spaces. The results go in a folder called `epubs
 | `--game NAME` | use if it guessed the wrong game; `--help` lists the names |
 | `-j N` | convert N books at once; use `-j 1` if the computer runs out of memory |
 
-## 3. Read
+If most of a book came out as pictures, try `--type book`. If a novel has odd boxes or tables, try
+`--type novel`. If pictures are far too dark, you are using Ubuntu's own PyMuPDF; use the one in `.venv`.
 
-**On a Kindle:** go to [amazon.com/sendtokindle](https://www.amazon.com/sendtokindle), sign in, and drop the
-EPUB files in. They show up in the Kindle's library once it is on Wi-Fi. This uploads the books to your
-Amazon account. To avoid that, use a USB cable and the main window of [Calibre](https://calibre-ebook.com/)
-("Send to device"). Copying an EPUB onto a Kindle by hand does not work.
-
-**On other e-readers:** most open EPUB files directly.
-
-**On a computer:** open the file in Calibre or any other EPUB reader.
-
-## If something looks wrong
-
-Each book gets a `.report.txt` beside it. It says what type and game were chosen and why, and lists pages
-that were kept as pictures or handled specially.
-
-| Message or problem | What to do |
-|---|---|
-| pictures are far too dark | run it from `.venv` as shown above, not with Ubuntu's own PyMuPDF |
-| `scanned pages, needs OCR` | the PDF has no usable text; not supported yet |
-| `not a readable PDF` | usually an unfinished download; download it again |
-| `needs a password` | save a copy without the password first |
-| most of a book came out as pictures | try `--type book` |
-| a novel has odd boxes or tables | try `--type novel` |
-
-Books are kept out of Git: `.gitignore` skips `epubs`, `example_pdfs` and every PDF, EPUB and report.
-
-Two PDFs with the same file name in different folders would overwrite each other's result. Convert those
+Two PDFs with the same file name in different folders overwrite each other's result. Convert those
 one at a time with different `-o` folders.
-
-## License
-
-rpg2epub is free software under the [GNU AGPL, version 3](LICENSE), as is PyMuPDF, which it uses to read
-PDFs. The English word list has [its own license](rpg2epub/data/WORDS-LICENSE.txt). The license covers the
-program, not the books you convert: those stay under their publishers' terms.
 
 ---
 
