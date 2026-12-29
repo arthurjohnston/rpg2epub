@@ -1,0 +1,21 @@
+# Books: bought or converted. Never publish these.
+# (No slash after example_pdfs: it is a link, not a folder.)
+example_pdfs
+epubs/
+zine_test/
+*.pdf
+*.epub
+*.azw3
+*.mobi
+*.kfx
+*.part
+*.report.txt
+
+# Programs and files made on this computer
+.venv/
+tools/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rpg2epub"
+version = "0.1.0"
+description = "Converts roleplaying books and zines from PDF to EPUB for e-readers"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "rpg2epub/data/WORDS-LICENSE.txt"]
+# PyMuPDF is pinned: 2.3 reads some pages differently and lost 3% of the words of one test book.
+# Compare converted books before raising it.
+# Use the pip build: Ubuntu's python3-pymupdf has no color management and makes print-color art too dark.
+dependencies = ["PyMuPDF==1.26.7", "Pillow>=10"]
+
+[project.scripts]
+rpg2epub = "rpg2epub.__main__:main"
+
+[tool.setuptools]
+packages = ["rpg2epub", "rpg2epub.games"]
+
+[tool.setuptools.package-data]
+rpg2epub = ["data/*"]
